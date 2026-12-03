@@ -1,0 +1,9 @@
+[theme]
+base = "light"
+primaryColor = "#153D26"
+redColor = "#153D26"
+redBackgroundColor = "#EAF3ED"
+redTextColor = "#153D26"
+font = "Arial, sans-serif"
+headingFont = "Arial, sans-serif"
+codeFont = "Arial, sans-serif"
