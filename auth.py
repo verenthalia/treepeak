@@ -61,8 +61,19 @@ def register(username,email,password,role='viewer'):
         _write(USERS, users)
 
 
+def _admin_signup_code():
+    if CLOUD_MODE:
+        import streamlit as st
+        try:
+            value = st.secrets['ADMIN_SIGNUP_CODE']
+        except (FileNotFoundError, KeyError):
+            return ''
+        return value.strip() if isinstance(value, str) else ''
+    return ADMIN_SIGNUP_CODE.strip()
+
+
 def admin_signup_enabled():
-    return len(ADMIN_SIGNUP_CODE) >= (32 if CLOUD_MODE else 9)
+    return len(_admin_signup_code()) >= (32 if CLOUD_MODE else 9)
 
 
 def register_web(username, email, password, role='viewer', invitation_code=''):
@@ -72,9 +83,10 @@ def register_web(username, email, password, role='viewer', invitation_code=''):
     if role not in ('viewer', 'admin'):
         raise ValueError('Role tidak dikenal.')
     if role == 'admin':
-        if not admin_signup_enabled():
+        expected_code = _admin_signup_code()
+        if len(expected_code) < (32 if CLOUD_MODE else 9):
             raise ValueError('Pendaftaran Admin belum diaktifkan oleh pengelola.')
-        if not hmac.compare_digest(invitation_code.encode('utf-8'), ADMIN_SIGNUP_CODE.encode('utf-8')):
+        if not hmac.compare_digest(invitation_code.strip().encode('utf-8'), expected_code.encode('utf-8')):
             raise ValueError('Kode pendaftaran Admin tidak valid.')
     register(username, email, password, role)
 
