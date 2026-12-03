@@ -1,6 +1,6 @@
 # Tree Peak — persiapan Streamlit Community Cloud
 
-**Status: paket sumber, belum dideploy.** Tidak berisi dump MySQL penelitian, kredensial, akun lama atau folder virtualenv. Tidak ada data penelitian yang dibuat-buat. Gunakan Python 3.12.
+**Status: paket sumber, belum diunggah ke repository.** Tidak berisi dump MySQL penelitian, kredensial, akun lama atau folder virtualenv. Tidak ada data penelitian yang dibuat-buat. Gunakan Python 3.12.
 
 ## 1. Database
 
@@ -18,10 +18,10 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 python manage.py db-check
 python manage.py create-admin
-python import_chart_archives.py '/path/to/source_code_skripsi 4.zip'
+python import_chart_archives.py '/path/to/source_code_skripsi 5.zip'
 ```
 
-Jalankan dari folder ini dengan `.env` yang menunjuk ke DB ONLINE. Buat satu Admin baru sebelum membuka Sign Up ke publik. Password diinput langsung di Terminal, bukan di repo. Akun lama dan riwayat ETL lama tidak dimigrasikan otomatis; viewer mendaftar ulang. Import grafik hanya memasukkan arsip yang ID-nya cocok dengan run hasil warehouse online dan belum ada pada penyimpanan cloud. Jika arsip tidak tersedia, viewer mendapat visualisasi fallback seperti kode asal. Data Warehouse dan akun baru disimpan persisten di MySQL online. File sumber yang diunggah dan pratinjau ETL masih sementara di sesi Streamlit. Hindari mengelola satu akun Admin dari beberapa sesi bersamaan.
+Jalankan dari folder ini dengan `.env` yang menunjuk ke DB ONLINE. Buat Admin melalui terminal atau Sign Up dengan kode undangan Cloud yang kuat. Password diinput langsung di Terminal, bukan di repo. Akun lama dan riwayat ETL lama tidak dimigrasikan otomatis; viewer mendaftar ulang. Import grafik hanya memasukkan arsip yang ID-nya cocok dengan run hasil warehouse online dan belum ada pada penyimpanan cloud. Jika arsip tidak tersedia, viewer mendapat visualisasi fallback seperti kode asal. Data Warehouse dan akun baru disimpan persisten di MySQL online. File sumber yang diunggah dan pratinjau ETL masih sementara di sesi Streamlit. Hindari mengelola satu akun Admin dari beberapa sesi bersamaan.
 
 ## 3. GitHub dan Streamlit
 
@@ -35,4 +35,8 @@ Dokumentasi: https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-y
 
 ## Batasan
 
-Pengujian offline: kompilasi dan 7 unit test bawaan (fixture tabel hasil lama diperbarui). Tidak ada koneksi MySQL online, Streamlit runtime, maupun akun GitHub/Cloud yang dapat diuji di lingkungan persiapan. Belum ada URL aktif. Pembatasan percobaan login asli masih per sesi, bukan proteksi abuse global; untuk publik berskala besar tambahkan rate limiting terpusat, verifikasi email, backup, kebijakan privasi, dan pemantauan. Jangan membagikan password ke chat atau GitHub.
+Pengujian offline: kompilasi dan 7 unit test bawaan (fixture tabel hasil lama diperbarui). Tidak ada koneksi MySQL online, Streamlit runtime, maupun akun GitHub/Cloud yang dapat diuji di lingkungan persiapan. Versi ini belum diunggah atau diuji pada URL lama. Pembatasan percobaan login asli masih per sesi, bukan proteksi abuse global; untuk publik berskala besar tambahkan rate limiting terpusat, verifikasi email, backup, kebijakan privasi, dan pemantauan. Jangan membagikan password ke chat atau GitHub.
+
+## Update website yang sudah ada (v5)
+Pertahankan repository verenthalia/treepeak, branch main, app.py, dan alamat Streamlit yang sudah dibuat. Commit file paket ini untuk update; jangan upload .env, .private, .venv atau dump. Jika database operasional sudah dibuat dengan versi single-admin lama, jalankan cloud_auth_upgrade.sql sekali (cek SHOW COLUMNS FROM app_users LIKE 'admin_slot' terlebih dahulu). Untuk database baru cukup cloud_auth.sql.
+Pada Secrets, gunakan TREEPEAK_CLOUD = "true", data koneksi online dan ADMIN_SIGNUP_CODE berupa kode acak rahasia minimal 32 karakter (buat dengan python -c "import secrets; print(secrets.token_urlsafe(32))"). Kode NIM sembilan digit tetap didukung di lokal saja; jangan pakai di publik karena NIM muncul di manual. Akun User tidak dapat menghitung ulang atau mengubah data, hanya membuka hasil cluster terakhir. Setelah commit, Streamlit biasanya update otomatis. Jika belum, Reboot dari My apps. Cek Sharing agar public setelah database, admin, dan proteksi pendaftaran siap.

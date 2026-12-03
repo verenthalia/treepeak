@@ -1,14 +1,15 @@
 """Login dan Hak Akses
 """
 from __future__ import annotations
-import os, json, tempfile
+import os, json, tempfile, hmac, threading
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError,VerificationError
-from config import BASE_DIR, CLOUD_MODE
+from config import BASE_DIR, CLOUD_MODE, ALLOW_SIGNUP, ADMIN_SIGNUP_CODE
 
 PRIVATE=BASE_DIR/'.private'
 USERS=PRIVATE/'users.json'
 hasher=PasswordHasher()
+_registration_lock = threading.Lock()
 
 def _read(path):
     if not path.exists():return []
@@ -49,15 +50,34 @@ def register(username,email,password,role='viewer'):
                 con.execute(text('''INSERT INTO app_users(username,email,password_hash,role)
                     VALUES(:u,:e,:h,:r)'''), {'u':username,'e':email,'h':hasher.hash(password),'r':role})
         except IntegrityError as exc:
-            raise ValueError('Username/email sudah terdaftar atau Admin sudah ada.') from exc
+            raise ValueError('Username/email sudah terdaftar.') from exc
         return
-    users=_read(USERS)
-    if any(u['username'].lower()==username.lower() or u['email']==email for u in users):
-        raise ValueError('Username/email sudah terdaftar.')
-    if role=='admin' and any(u['role']=='admin' for u in users):
-        raise ValueError('Sudah ada admin. Pengaturan admin tambahan tidak didukung pada mode lokal.')
-    users.append({'username':username,'email':email,'hash':hasher.hash(password),'role':role,'active':True})
-    _write(USERS,users)
+    with _registration_lock:
+        users = _read(USERS)
+        if any(u['username'].lower() == username.lower() or u['email'] == email for u in users):
+            raise ValueError('Username/email sudah terdaftar.')
+        users.append({'username': username, 'email': email, 'hash': hasher.hash(password),
+                      'role': role, 'active': True})
+        _write(USERS, users)
+
+
+def admin_signup_enabled():
+    return len(ADMIN_SIGNUP_CODE) >= (32 if CLOUD_MODE else 9)
+
+
+def register_web(username, email, password, role='viewer', invitation_code=''):
+    """Untrusted web registration: authorize the requested role on the server."""
+    if not ALLOW_SIGNUP:
+        raise ValueError('Pendaftaran akun sedang dinonaktifkan.')
+    if role not in ('viewer', 'admin'):
+        raise ValueError('Role tidak dikenal.')
+    if role == 'admin':
+        if not admin_signup_enabled():
+            raise ValueError('Pendaftaran Admin belum diaktifkan oleh pengelola.')
+        if not hmac.compare_digest(invitation_code.encode('utf-8'), ADMIN_SIGNUP_CODE.encode('utf-8')):
+            raise ValueError('Kode pendaftaran Admin tidak valid.')
+    register(username, email, password, role)
+
 
 def login(username,password):
     if CLOUD_MODE:

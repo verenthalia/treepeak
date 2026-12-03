@@ -18,7 +18,7 @@ except FileNotFoundError:
 from config import (DRIVER_MAP,DRIVER_NAMES,WIDE_NAMES,YEARS,
                     ASIA_STUDY_COUNTRIES, COUNTRY_ALIAS,ALLOW_SIGNUP,CLOUD_MODE)
 from ui import info_note, install_css,DARK,CLUSTER_COLORS
-from auth import login, register
+from auth import login, register_web, admin_signup_enabled
 st.set_page_config(page_title='Clustering Gabungan',page_icon=None,layout='wide')
 
 def money(v):
@@ -40,6 +40,11 @@ def title(h, sub='', kicker=''):
 def user():return st.session_state.get('user')
 def is_admin():return bool(user() and user().get('role')=='admin')
 
+def allowed_pages():
+    if not user():
+        return []
+    return ['Dashboard', 'Hasil Cluster', 'Kelola Data', 'Tentang'] if is_admin() else ['Dashboard', 'Hasil Cluster', 'Tentang']
+
 def auth_page():
     install_css(is_login=True)
     intro, form_column = st.columns([1.12, 1], gap="large", vertical_alignment="top")
@@ -56,19 +61,33 @@ def auth_page():
             mode = st.radio("Akses akun", ["Login", "Sign Up"], horizontal=True,
                             label_visibility="collapsed", key="auth_mode")
         if mode == "Sign Up":
-            with st.form('signup'):
-                st.header('Daftar Akun')
+            st.markdown('<h2 style="text-align:center">Daftar Akun</h2>', unsafe_allow_html=True)
+            role = st.selectbox('Daftar sebagai', ('viewer', 'admin'),
+                                format_func=lambda r: 'Admin' if r == 'admin' else 'User',
+                                key='signup_role')
+            if role == 'admin' and not admin_signup_enabled():
+                st.caption('Pendaftaran Admin belum diaktifkan. Hubungi pengelola aplikasi.')
+            with st.form('signup', clear_on_submit=True):
                 un=st.text_input('Username');em=st.text_input('Email')
                 pw=st.text_input('Password minimal 10 karakter',type='password')
                 pw2=st.text_input('Ulangi password',type='password')
-                if st.form_submit_button('Sign Up', type='primary', use_container_width=True):
+                code = ''
+                if role == 'admin':
+                    code = st.text_input('Kode pendaftaran Admin', type='password',
+                                         help='Kode undangan rahasia dari pengelola aplikasi.')
+                if st.form_submit_button('Sign Up', type='primary', use_container_width=True,
+                                         disabled=role == 'admin' and not admin_signup_enabled()):
                     if pw!=pw2:st.error('Password tidak cocok.')
                     else:
-                        try:register(un,em,pw);st.success('Akun Viewer dibuat. Pilih Login untuk masuk.')
-                        except ValueError as exc:st.error(str(exc))
+                        try:
+                            register_web(un, em, pw, role=role, invitation_code=code)
+                            label = 'Admin' if role == 'admin' else 'User'
+                            st.success(f'Akun {label} berhasil dibuat. Pilih Login untuk masuk.')
+                        except ValueError as exc:
+                            st.error(str(exc))
                         except Exception:
                             logging.exception('Signup failed')
-                            st.error('Pendaftaran belum tersedia. Hubungi admin.')
+                            st.error('Pendaftaran gagal. Hubungi pengelola aplikasi.')
             return
         with st.form('login'):
             st.header('Selamat Datang!')
@@ -81,8 +100,8 @@ def auth_page():
                     try:
                         signed=login(un,pw)
                     except Exception:
-                        logging.exception('Login backend failed')
-                        st.error('Layanan akun belum tersedia. Hubungi admin.')
+                        logging.exception("Login backend failed")
+                        st.error("Layanan akun belum tersedia. Hubungi admin.")
                         return
                     if signed:st.session_state.user=signed;st.session_state.fail=0;st.rerun()
                     else:
@@ -98,16 +117,13 @@ def sidebar():
           Business Intelligence</div>''',
           unsafe_allow_html=True)
         st.markdown('<div class="tp-side-label">Navigasi</div>', unsafe_allow_html=True)
-        opts = ['Dashboard', 'Hasil Cluster']
-        if is_admin():
-            opts.append('Kelola Data')
-        opts.append('Tentang')
-        selected=st.radio(' ', opts, index=0 if is_admin() else 1,
+        opts = allowed_pages()
+        selected=st.radio(' ', opts, index=0,
                           label_visibility='collapsed')
         st.divider()
         account=user()
         username=escape(str(account.get('username','Pengguna')))
-        role=escape(str(account.get('role','viewer')).title())
+        role='Admin' if is_admin() else 'User'
         st.markdown(f'<div class="tp-side-account">{username} · {role}</div>',
                     unsafe_allow_html=True)
         if st.button('Keluar / Log Out',use_container_width=True):
@@ -504,14 +520,13 @@ def show_viewer_charts(run_id, saved):
     if payload is not None:
         try:
             frames = {name: pd.DataFrame(payload[name]['data'], columns=payload[name]['columns'])
-                      for name in ('scores', 'scaled', 'annual')}
+                      for name in ('scaled', 'annual')}
         except (OSError, KeyError, ValueError, TypeError):
             st.warning('Arsip grafik tidak dapat dibaca. Menampilkan visualisasi dari tabel hasil.')
         else:
             show_cluster_diagnostics_section(frames['scaled'], saved, section_key='viewer_' + run_id)
             show_cluster_trend_section(frames['annual'], saved, section_key='viewer_' + run_id,
                                        source_note='Sumber: data tahunan saat Admin menyimpan hasil.')
-            show_candidate_scores(frames['scores'], saved.cluster_label.nunique())
             return
 
     from db import PROFILE_VALUE_FIELDS
@@ -541,6 +556,12 @@ def show_viewer_charts(run_id, saved):
 
 
 def cluster_page():
+    if not user():
+        st.warning("Silakan Login terlebih dahulu.")
+        return
+    if not user():
+        st.warning('Silakan Login terlebih dahulu.')
+        return
     title('Hasil Cluster Negara Asia',
           'K-Means Clustering menggunakan data Tree Cover Loss (7 drivers), Gross Carbon Emissions, dan Export Industrial Roundwood.',
           kicker='ANALISIS CLUSTER')
@@ -664,8 +685,8 @@ def cluster_page():
                     try:
                         save_chart_inputs(saved_id, result, candidate['wide'])
                     except Exception:
-                        logging.exception("Chart archive save failed")
-                        st.warning("Keanggotaan tersimpan, tetapi arsip grafik gagal disimpan.")
+                        logging.exception('Chart archive save failed')
+                        st.warning('Keanggotaan tersimpan, tetapi arsip grafik gagal disimpan.')
                     st.success(f'Tersimpan: {len(result.countries)} negara, model run {saved_id}.')
                 except Exception as exc:
                     st.error('Gagal menyimpan hasil clustering: ' + str(exc))
@@ -803,6 +824,9 @@ if not user():
 
 install_css()
 selected = sidebar()
+if selected not in allowed_pages():
+    st.warning('Halaman ini tidak tersedia untuk akun Anda.')
+    st.stop()
 if selected == 'Tentang':
     about_page()
     st.stop()

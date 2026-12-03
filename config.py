@@ -39,6 +39,7 @@ SMTP_PASSWORD = os.getenv('SMTP_PASSWORD','')
 SMTP_FROM = os.getenv('SMTP_FROM','')
 APP_BASE_URL = os.getenv('APP_BASE_URL','http://localhost:8506').rstrip('/')
 ALLOW_SIGNUP = os.getenv('ALLOW_SIGNUP','true').lower() in ('1','true','yes')
+ADMIN_SIGNUP_CODE = os.getenv('ADMIN_SIGNUP_CODE', '').strip()
 
 YEARS = list(range(2001,2025))
 CARBON_THRESHOLD = 'umd_tree_cover_density_2000__threshold'
