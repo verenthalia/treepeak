@@ -35,6 +35,7 @@ def db_connect_args():
         context = ssl.create_default_context(cadata=DB_SSL_CA_PEM)
         context.check_hostname = False
         context.verify_mode = ssl.CERT_REQUIRED
+        context.verify_flags &= ~ssl.VERIFY_X509_STRICT
     elif os.getenv('DB_SSL_MODE', 'VERIFY_IDENTITY').upper() == 'VERIFY_IDENTITY':
         context = ssl.create_default_context(cafile=DB_SSL_CA or certifi.where())
         if DB_SSL_CA_PEM:
