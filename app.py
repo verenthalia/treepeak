@@ -296,7 +296,7 @@ def cluster_trend_profiles(trends):
         if not drivers.empty:
             column = drivers[label]
             cause = ', '.join(names[code] for code in column.index[column == column.max()])
-        row = {'Cluster': f'Cluster {label}', 'Jumlah negara': int(size),
+        row = {'Klaster': f'Klaster {label}', 'Jumlah negara': int(size),
                'Penyebab dengan kehilangan terluas': cause}
         for code, heading in [('carbon', 'Emisi karbon'), ('export', 'Nilai ekspor kayu bulat')]:
             row[heading] = (f'Peringkat {int(ranks.at[code, label])} dari {len(values.columns)}'
@@ -308,13 +308,12 @@ def cluster_trend_profiles(trends):
 def show_cluster_trend_section(wide_matrix, assignments, *, section_key: str,
                                source_note: str = ''):
     """Render nine per-cluster annual line plots, paper-style, in the dashboard."""
-    st.subheader('Grafik tren tahunan per cluster (2001–2024)')
-    st.caption('Setiap garis menunjukkan kelompok negara dengan pola kehilangan tutupan pohon, '
-               'emisi karbon, dan ekspor kayu bulat yang serupa. Setiap titik menunjukkan '
-               'rata-rata nilai indikator antarnegara anggota pada tahun tersebut. '
-               'Angka n pada legenda adalah jumlah negara anggota. ' + source_note)
+    st.subheader('Tren tahunan per klaster (2001–2024)')
+    st.caption('Setiap titik menunjukkan median nilai indikator antarnegara dalam satu klaster '
+               'pada tahun tersebut. Keanggotaan tetap selama periode pengamatan. '
+               'Angka n menunjukkan jumlah negara anggota. ' + source_note)
     try:
-        trend_data = build_cluster_trends(wide_matrix, assignments, statistic='mean')
+        trend_data = build_cluster_trends(wide_matrix, assignments, statistic='median')
         if (trend_data.n_valid < trend_data.n_countries).any():
             st.warning('Sebagian titik tren hanya merangkum negara yang memiliki data pada tahun tersebut.')
         size_by_cluster = assignments.groupby('cluster_label').size()
@@ -324,14 +323,16 @@ def show_cluster_trend_section(wide_matrix, assignments, *, section_key: str,
                        ', '.join(f'Cluster {c}' for c in one_member) +
                        '. Kurva tersebut mewakili negara itu sendiri, ' +
                        'bukan rerata beberapa negara.')
-        st.plotly_chart(plot_cluster_trends(trend_data),
-                        use_container_width=True, key=f'cluster_trend_{section_key}')
-        st.markdown('**Keterangan tiap cluster**')
-        st.caption('Ringkasan membandingkan rata-rata titik tahunan pada setiap garis. '
-                   'Untuk setiap indikator, hanya tahun dengan data di semua cluster yang dipakai. '
-                   'Peringkat 1 berarti nilai tertinggi untuk indikator tersebut.')
+        show_journal_image('Tren_Tahunan', trend_data, section_key)
+        if st.checkbox('Telusuri nilai median per tahun', key=f'trend_hover_{section_key}'):
+            from cluster_trends import interactive_trends
+            st.plotly_chart(interactive_trends(trend_data), width='stretch',
+                            key=f'cluster_trend_{section_key}')
+        st.markdown('**Ringkasan tren tiap klaster**')
+        st.caption('Peringkat dihitung dari rata-rata median tahunan pada tahun yang datanya '
+                   'tersedia di semua klaster. Peringkat 1 menunjukkan nilai tertinggi.')
         st.dataframe(cluster_trend_profiles(trend_data), use_container_width=True, hide_index=True)
-        st.download_button('Unduh data seluruh grafik (CSV)',
+        st.download_button('Unduh median tahunan per klaster (CSV)',
                            trend_data.to_csv(index=False).encode('utf-8-sig'),
                            f'tren_cluster_{section_key}.csv',
                            'text/csv', key=f'download_trend_{section_key}')
@@ -342,7 +343,8 @@ def show_cluster_trend_section(wide_matrix, assignments, *, section_key: str,
 @st.cache_data(show_spinner=False, max_entries=16, ttl=900)
 def journal_image(kind, data):
     import journal_charts as charts
-    builders = {'PCA': charts.scatter, 'Silhouette': charts.silhouette,
+    from cluster_trends import plot_cluster_trends
+    builders = {'Tren_Tahunan': plot_cluster_trends, 'PCA': charts.scatter, 'Silhouette': charts.silhouette,
                 'Heatmap': charts.heatmap, 'Boxplot': charts.boxplot}
     return charts.png(builders[kind], data)
 
@@ -350,7 +352,8 @@ def journal_image(kind, data):
 def show_journal_image(kind, data, section_key):
     blob = journal_image(kind, data)
     st.image(blob, width='stretch')
-    st.download_button(f'Unduh {kind} (PNG)', blob, f'TreePeak_{kind}.png',
+    label = 'tren tahunan' if kind == 'Tren_Tahunan' else kind
+    st.download_button(f'Unduh {label} (PNG)', blob, f'TreePeak_{kind}.png',
                        'image/png', key=f'journal_{kind}_{section_key}', on_click='ignore')
 
 
@@ -730,7 +733,16 @@ def show_selected_trend(wide, current_run, saved_run):
     else:
         run_id, members = saved_run
         data, key = wide, f'saved_{run_id}'
-        note = 'Keanggotaan mengikuti run tersimpan. Nilai tahunan berasal dari tabel fakta saat ini.'
+        note = 'Keanggotaan mengikuti hasil tersimpan. Nilai tahunan berasal dari tabel fakta saat ini.'
+        path = chart_archive(run_id)
+        if path and path.is_file():
+            try:
+                annual = pd.DataFrame(**json.loads(path.read_text())['annual'])
+                if set(annual.country_id) == set(members.country_id) and set(WIDE_NAMES).issubset(annual):
+                    data = annual
+                    note = 'Sumber: data tahunan saat Admin menyimpan hasil.'
+            except (OSError, KeyError, ValueError, TypeError, AttributeError):
+                pass
     show_cluster_trend_section(data, members, section_key=key, source_note=note)
 
 
@@ -866,7 +878,7 @@ try:
         import numpy as np
         import plotly.express as px
         from cluster_diagnostics import build_cluster_diagnostics, plot_silhouette_knife, plot_pca_scatter
-        from cluster_trends import build_cluster_trends, plot_cluster_trends
+        from cluster_trends import build_cluster_trends
         if is_admin():
             from modeling import analyze, YEARLY_MODE
         cluster_page()

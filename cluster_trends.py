@@ -6,21 +6,17 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
-from config import YEARS, DRIVER_MAP
+from matplotlib.figure import Figure
+from matplotlib.patches import Patch
+from config import YEARS
+from journal_charts import COLORS as PALETTE, INDICATORS
 
-# Nama fitur di Data Warehouse (nilai tingkat negara dan tahun, satuan asli).
-INDICATORS = [
-    (key, name, 'ha', 1_000.0, 'ribu ha')
-    for name, key in DRIVER_MAP.items()
-] + [
-    ('carbon', 'Gross Carbon Emissions', 'Mg CO₂e', 1_000_000.0, 'juta Mg CO₂e'),
-    ('export', 'Export Roundwood', '1000 USD', 1.0, 'ribu USD'),
-]
-from journal_charts import COLORS as PALETTE
+TITLE = 'Tren tahunan • median antarnegara dalam klaster'
+TICKS = [YEARS[0], YEARS[(len(YEARS)-1)//2], YEARS[-1]]
 
 
 def build_cluster_trends(wide: pd.DataFrame, assignments: pd.DataFrame,
-                         statistic: str = 'mean') -> pd.DataFrame:
+                         statistic: str = 'median') -> pd.DataFrame:
     """Return 9 × 24 × K trend observations from RAW annual input values.
 
     Each line: arithmetic mean or median among participating countries in
@@ -45,60 +41,82 @@ def build_cluster_trends(wide: pd.DataFrame, assignments: pd.DataFrame,
         validate='one_to_one', indicator=True)
     if joined['_merge'].ne('both').any():
         raise ValueError('Ada negara hasil cluster yang hilang dari matriks sumber.')
+    if joined.empty or joined.cluster_label.isna().any():
+        raise ValueError('Keanggotaan klaster belum lengkap.')
     rows = []
     for cluster, group in joined.groupby('cluster_label', sort=True):
         count = len(group)
-        for key, title, unit, divisor, plot_unit in INDICATORS:
+        for key, title, unit in INDICATORS:
             for y in YEARS:
                 col = f'{key}_{y}'
                 vals = pd.to_numeric(group[col], errors='coerce')
-                valid = vals.dropna()
+                valid = vals[np.isfinite(vals)]
                 v = float(valid.mean() if statistic == 'mean' else valid.median()) if len(valid) else np.nan
                 rows.append({
-                    'cluster_label': int(cluster), 'cluster': f'Cluster {int(cluster)}',
+                    'cluster_label': int(cluster), 'cluster': f'Klaster {int(cluster)}',
                     'n_countries': count, 'n_valid': int(len(valid)),
                     'year': int(y), 'indicator_code': key, 'indicator': title,
                     'value': v, 'unit': unit,
-                    'value_plot': v / divisor, 'plot_unit': plot_unit,
+                    'value_plot': v, 'plot_unit': unit,
                     'statistic': statistic,
                 })
     return pd.DataFrame(rows)
 
 
-def plot_cluster_trends(trends: pd.DataFrame, chart_title='Tren Tahunan per Cluster (2001–2024)'):
-    """3 × 3 line plot of seven Drivers plus Carbon and Export."""
-    titles = [name for _, name, *_ in INDICATORS]
-    fig = make_subplots(rows=3, cols=3, subplot_titles=titles,
-                        vertical_spacing=0.12, horizontal_spacing=0.09)
-    clusters = sorted(trends.cluster_label.unique().tolist())
-    sizes = trends.groupby('cluster_label').n_countries.first().to_dict()
-    for i, (key, _, unit, divisor, plot_unit) in enumerate(INDICATORS):
-        r, c = divmod(i, 3)
-        for j, cl in enumerate(clusters):
-            sub = trends[(trends.indicator_code == key) & (trends.cluster_label == cl)].sort_values('year')
-            fig.add_trace(go.Scatter(
-                x=sub.year, y=sub.value_plot, mode='lines+markers',
-                name=f'Cluster {cl} (n={sizes[cl]})', legendgroup=f'cluster{cl}',
-                showlegend=(i == 0), line=dict(color=PALETTE[j % len(PALETTE)], width=2.4,
-                    dash=("solid", "dash", "dot")[j % 3]),
-                marker=dict(size=4.2, color=PALETTE[j % len(PALETTE)]), customdata=sub[['value', 'n_valid']].to_numpy(),
-                hovertemplate=(f'<b>{titles[i]}</b><br>Cluster {cl} · %{{x}}'
-                               f'<br>%{{customdata[0]:,.2f}} {unit}'
-                               '<br>Negara tercatat: %{customdata[1]}<extra></extra>')
-            ), row=r+1, col=c+1)
-        fig.update_xaxes(tickmode='array', tickvals=[2001,2005,2009,2013,2017,2021,2024],
-                         tickangle=-45, showgrid=True, gridcolor='#E4EAE4', row=r+1, col=c+1)
-        fig.update_yaxes(title_text=plot_unit, title_font_size=10, showgrid=True,
-                         gridcolor='#E4EAE4', row=r+1, col=c+1)
-    fig.update_layout(
-        title=dict(text=chart_title, x=0.5, xanchor='center', font=dict(size=19)),
-        height=1090, template='plotly_white',
-        font=dict(family='Arial, sans-serif', size=12),
-        margin=dict(t=128, b=65, l=70, r=32),
-        paper_bgcolor='white', plot_bgcolor='white',
-        legend=dict(orientation='h', x=0.5, xanchor='center', y=1.08,
-                    yanchor='bottom', font=dict(size=12)),
-        hovermode='closest',
-    )
-    fig.update_annotations(font=dict(size=13, color='#30463A'))
+def _series(trends):
+    sizes = trends.groupby('cluster_label', sort=True).n_countries.first()
+    for i, (key, title, unit) in enumerate(INDICATORS):
+        frame = trends.loc[trends.indicator_code.eq(key)]
+        for j, (cl, size) in enumerate(sizes.items()):
+            part = frame.loc[frame.cluster_label.eq(cl)].sort_values('year')
+            yield i, title, unit, part, PALETTE[j % len(PALETTE)], f'Klaster {cl} (n={size})'
+
+
+def _title(trends):
+    return TITLE if trends.statistic.eq('median').all() else TITLE.replace('median', 'rerata')
+
+
+def plot_cluster_trends(trends: pd.DataFrame):
+    """Gambar 7: one annual observation per cluster, in the original units."""
+    fig = Figure(figsize=(13.6, 9.5), layout='constrained')
+    axes = fig.subplots(3, 3)
+    handles = []
+    for i, title, unit, part, color, label in _series(trends):
+        ax = axes.flat[i]
+        ax.plot(part.year, part.value, lw=1.9, color=color, label=label)
+        if i == 0:
+            handles.append(Patch(facecolor=color, label=label))
+    for ax, (_, title, unit) in zip(axes.flat, INDICATORS):
+        ax.set_title(title, fontsize=12, pad=6)
+        ax.set_ylabel(unit, fontsize=10)
+        ax.set_xticks(TICKS)
+        ax.tick_params(labelsize=9.5)
+        ax.ticklabel_format(axis='y', style='sci', scilimits=(-4,4), useOffset=False)
+        ax.yaxis.get_offset_text().set_fontsize(9)
+    fig.suptitle(_title(trends), fontsize=15)
+    fig.legend(handles=handles, loc='outside lower center', ncols=min(4,len(handles)),
+               fontsize=10.5, frameon=True, columnspacing=2)
+    return fig
+
+
+def interactive_trends(trends):
+    """Optional hover detail using the same nine series and original units."""
+    fig = make_subplots(rows=3, cols=3, subplot_titles=[x[1] for x in INDICATORS],
+                        vertical_spacing=.12, horizontal_spacing=.095)
+    for i, title, unit, part, color, label in _series(trends):
+        row, col = i//3+1, i%3+1
+        fig.add_trace(go.Scatter(
+            x=part.year, y=part.value, mode='lines', name=label,
+            legendgroup=label, showlegend=i==0, line=dict(color=color,width=2),
+            customdata=part.n_valid.to_numpy(),
+            hovertemplate=(f'<b>{title}</b><br>{label} · %{{x}}<br>%{{y:,.2f}} {unit}'
+                           '<br>Negara tercatat: %{customdata}<extra></extra>')),
+            row=row,col=col)
+        fig.update_xaxes(tickmode='array',tickvals=TICKS,showgrid=False,row=row,col=col)
+        fig.update_yaxes(title_text=unit,title_font_size=11,showgrid=False,
+                         zeroline=False,row=row,col=col)
+    fig.update_layout(title=dict(text=_title(trends),x=.5,xanchor='center'),
+                      template='plotly_white',height=920,margin=dict(t=90,b=100,l=65,r=32),
+                      legend=dict(orientation='h',x=.5,xanchor='center',y=-.07,yanchor='top'))
+    fig.update_annotations(font=dict(size=13))
     return fig
