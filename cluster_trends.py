@@ -16,7 +16,7 @@ INDICATORS = [
     ('carbon', 'Gross Carbon Emissions', 'Mg CO₂e', 1_000_000.0, 'juta Mg CO₂e'),
     ('export', 'Export Roundwood', '1000 USD', 1.0, 'ribu USD'),
 ]
-from ui import CLUSTER_COLORS as PALETTE
+from journal_charts import COLORS as PALETTE
 
 
 def build_cluster_trends(wide: pd.DataFrame, assignments: pd.DataFrame,

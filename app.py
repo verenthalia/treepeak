@@ -6,18 +6,10 @@ import json
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 import streamlit as st
-import os
-import logging
-# Read root-level Streamlit Secrets before config.py loads environment variables.
-try:
-    for key, value in st.secrets.items():
-        if isinstance(value, (str, int, float, bool)):
-            os.environ.setdefault(key, str(value))
-except FileNotFoundError:
-    pass
 from config import (DRIVER_MAP,DRIVER_NAMES,WIDE_NAMES,YEARS,
-                    ASIA_STUDY_COUNTRIES, COUNTRY_ALIAS,ALLOW_SIGNUP,CLOUD_MODE)
-from ui import info_note, install_css,DARK,CLUSTER_COLORS
+                    ASIA_STUDY_COUNTRIES, COUNTRY_ALIAS,ALLOW_SIGNUP)
+from ui import info_note, install_css,DARK
+from journal_charts import COLORS as CLUSTER_COLORS, display_rows, display_result
 from auth import login, register_web, admin_signup_enabled
 st.set_page_config(page_title='Clustering Gabungan',page_icon=None,layout='wide')
 
@@ -86,7 +78,6 @@ def auth_page():
                         except ValueError as exc:
                             st.error(str(exc))
                         except Exception:
-                            logging.exception('Signup failed')
                             st.error('Pendaftaran gagal. Hubungi pengelola aplikasi.')
             return
         with st.form('login'):
@@ -97,12 +88,7 @@ def auth_page():
                 import time
                 if time.monotonic()<st.session_state.get('locked_until',0):st.error('Terlalu banyak percobaan login.')
                 else:
-                    try:
-                        signed=login(un,pw)
-                    except Exception:
-                        logging.exception("Login backend failed")
-                        st.error("Layanan akun belum tersedia. Hubungi admin.")
-                        return
+                    signed=login(un,pw)
                     if signed:st.session_state.user=signed;st.session_state.fail=0;st.rerun()
                     else:
                         count=st.session_state.get('fail',0)+1
@@ -196,7 +182,7 @@ def about_page():
             try:
                 import db
                 runs = db.read_cluster_runs()
-                saved = None if runs.empty else db.read_cluster_result(runs.iloc[0].model_run_id)
+                saved = None if runs.empty else display_rows(db.read_cluster_result(runs.iloc[0].model_run_id))
             except Exception:
                 st.caption('Ringkasan hasil belum dapat dimuat dari basis data.')
                 return
@@ -353,10 +339,75 @@ def show_cluster_trend_section(wide_matrix, assignments, *, section_key: str,
         st.error('Grafik tren cluster tidak dapat ditampilkan: ' + str(exc))
 
 
+@st.cache_data(show_spinner=False, max_entries=16, ttl=900)
+def journal_image(kind, data):
+    import journal_charts as charts
+    builders = {'PCA': charts.scatter, 'Silhouette': charts.silhouette,
+                'Heatmap': charts.heatmap, 'Boxplot': charts.boxplot}
+    return charts.png(builders[kind], data)
+
+
+def show_journal_image(kind, data, section_key):
+    blob = journal_image(kind, data)
+    st.image(blob, width='stretch')
+    st.download_button(f'Unduh {kind} (PNG)', blob, f'TreePeak_{kind}.png',
+                       'image/png', key=f'journal_{kind}_{section_key}', on_click='ignore')
+
+
+def show_journal_profile(metrics, section_key):
+    from journal_charts import profile_data
+    st.subheader('Profil klaster')
+    try:
+        data = profile_data(metrics)
+    except (KeyError, ValueError, TypeError):
+        st.warning('Profil memerlukan total sembilan indikator untuk setiap negara.')
+        return
+    heat, boxes = st.tabs(['Heatmap', 'Box plot'])
+    with heat:
+        show_journal_image('Heatmap', data, section_key)
+        st.caption('Rerata tahunan per negara ditransformasi dengan log1p dan skor Z '
+                   'per indikator, lalu dirata-ratakan dalam setiap klaster.')
+    with boxes:
+        show_journal_image('Boxplot', data, section_key)
+        st.caption('Setiap negara diwakili oleh satu rerata tahunan dalam satuan asli.')
+
+
+def show_saved_diagnostics(run_id, saved):
+    """Prefer the archived matrix. If missing, verify the warehouse before reusing it."""
+    section = 'viewer_' + run_id
+    path = chart_archive(run_id)
+    annual = None
+    scaled = None
+    if path and path.is_file():
+        try:
+            payload = json.loads(path.read_text())
+            scaled = pd.DataFrame(**payload['scaled'])
+            annual = pd.DataFrame(**payload['annual'])
+        except (OSError, KeyError, ValueError, TypeError):
+            scaled = None
+    if scaled is None:
+        from journal_charts import recover_matrix
+        try:
+            recovered = recover_matrix(db.data_frames()[1], saved)
+        except (ValueError, KeyError, TypeError):
+            recovered = None
+        if recovered is not None:
+            scaled, method = recovered
+            st.caption(f'Rekonstruksi dari data tahunan saat ini ({method}). '
+                       'Total indikator dan kelompok negara cocok dengan hasil tersimpan.')
+        else:
+            st.info('Arsip model tidak tersedia dan matriks asal belum dapat dipastikan. '
+                    'Admin dapat menghitung dan menyimpan ulang hasil untuk menampilkan PCA dan silhouette.')
+    if scaled is not None:
+        show_cluster_diagnostics_section(scaled, saved, section_key=section)
+    show_journal_profile(saved, section)
+    return annual
+
+
 def show_cluster_diagnostics_section(scaled_features, assignments, *, section_key: str,
                                      expected_silhouette: float | None = None):
     """Silhouette knife plot + 2D PCA projection from the SAME model features."""
-    st.subheader('Silhouette Plot dan Scatter Plot PCA 2D')
+    st.subheader('Scatter plot PCA dan silhouette')
     try:
         diag = build_cluster_diagnostics(scaled_features, assignments)
         if expected_silhouette is not None and np.isfinite(float(expected_silhouette)):
@@ -371,17 +422,20 @@ def show_cluster_diagnostics_section(scaled_features, assignments, *, section_ke
                        ', '.join('Cluster ' + str(v) for v in diag.singleton_clusters) +
                        '. Nilai silhouette negara singleton ditetapkan 0 oleh scikit-learn; '
                        'hati-hati menginterpretasikan cluster kecil.')
-        v1, v2 = diag.explained_variance
-        display_names = st.checkbox('Tampilkan nama negara di scatter plot',
-                                    value=False,  # hover tersedia; label semua nama sering bertumpuk
-                                    key=f'show_pca_names_{section_key}')
-        left, right = st.columns(2, gap='large')
-        with left:
-            st.plotly_chart(plot_silhouette_knife(diag), use_container_width=True,
-                            key=f'silhouette_plot_{section_key}')
-        with right:
+        pca, sil = st.tabs(['Scatter plot PCA', 'Silhouette plot'])
+        with pca:
+            with st.container(width=850):
+                show_journal_image('PCA', diag, section_key)
+        with sil:
+            with st.container(width=740):
+                show_journal_image('Silhouette', diag, section_key)
+        if st.checkbox('Jelajahi grafik interaktif per negara', key='explore_'+section_key):
+            display_names = st.checkbox('Tampilkan nama negara di scatter plot',
+                                        value=False, key='names_'+section_key)
             st.plotly_chart(plot_pca_scatter(diag, show_labels=display_names),
-                            use_container_width=True, key=f'pca_scatter_{section_key}')
+                            use_container_width=True, key='pca_'+section_key)
+            st.plotly_chart(plot_silhouette_knife(diag), use_container_width=True,
+                            key='sil_'+section_key)
         with st.expander('Lihat nilai Silhouette dan koordinat PCA tiap negara'):
             st.dataframe(diag.samples, use_container_width=True, hide_index=True)
             st.download_button('Unduh hasil Silhouette + PCA per negara (CSV)',
@@ -490,15 +544,11 @@ def chart_archive(run_id):
 
 def save_chart_inputs(run_id, result, wide):
     target = chart_archive(run_id)
+    target.parent.mkdir(parents=True, exist_ok=True)
     annual = wide.loc[wide.country_id.isin(result.countries.country_id), ['country_id', *WIDE_NAMES]]
     frames = {'scores': result.scores, 'scaled': result.scaled_features, 'annual': annual}
     payload = {name: json.loads(frame.to_json(orient='split', double_precision=15))
                for name, frame in frames.items()}
-    if CLOUD_MODE:
-        from cloud_storage import write_payload
-        write_payload('chart:'+run_id, payload)
-        return
-    target.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(mode='w', dir=target.parent, delete=False) as tmp:
         json.dump(payload, tmp)
     Path(tmp.name).replace(target)
@@ -507,47 +557,11 @@ def save_chart_inputs(run_id, result, wide):
 def show_viewer_charts(run_id, saved):
     st.subheader('Peta dan komposisi cluster')
     plot_membership(saved)
-    path = chart_archive(run_id)
-    payload = None
-    try:
-        if CLOUD_MODE:
-            from cloud_storage import read_payload
-            payload = read_payload('chart:'+run_id)
-        elif path and path.is_file():
-            payload = json.loads(path.read_text())
-    except Exception:
-        logging.exception('Chart archive read failed')
-    if payload is not None:
-        try:
-            frames = {name: pd.DataFrame(payload[name]['data'], columns=payload[name]['columns'])
-                      for name in ('scaled', 'annual')}
-        except (OSError, KeyError, ValueError, TypeError):
-            st.warning('Arsip grafik tidak dapat dibaca. Menampilkan visualisasi dari tabel hasil.')
-        else:
-            show_cluster_diagnostics_section(frames['scaled'], saved, section_key='viewer_' + run_id)
-            show_cluster_trend_section(frames['annual'], saved, section_key='viewer_' + run_id,
-                                       source_note='Sumber: data tahunan saat Admin menyimpan hasil.')
-            return
-
-    from db import PROFILE_VALUE_FIELDS
-    values = saved[PROFILE_VALUE_FIELDS].apply(pd.to_numeric, errors='coerce')
-    complete = values.dropna()
-    varying = complete.loc[:, complete.std(ddof=0).gt(0)]
-    if min(varying.shape) >= 2:
-        standardized = (varying - varying.mean()) / varying.std(ddof=0)
-        left, singular, _ = np.linalg.svd(standardized.to_numpy(), full_matrices=False)
-        points = saved.loc[varying.index, ['country_name', 'cluster_label']].copy()
-        points['PC1'], points['PC2'] = (left[:, :2] * singular[:2]).T
-        points['Cluster'] = 'Cluster ' + points.cluster_label.astype(str)
-        st.subheader('Scatter plot PCA — profil total negara')
-        st.caption(f'Proyeksi dari total indikator yang distandardisasi untuk {len(points)} negara dengan profil lengkap. '
-                   'Warna menunjukkan keanggotaan yang disimpan Admin.')
-        st.plotly_chart(px.scatter(points, x='PC1', y='PC2', color='Cluster', hover_name='country_name',
-                                   color_discrete_sequence=CLUSTER_COLORS), use_container_width=True)
-    else:
-        st.caption('Profil tersimpan belum cukup lengkap untuk scatter plot PCA.')
-    st.caption('Run ini belum memiliki arsip matriks model dan skor kandidat K. Grafik diagnostik model '
-               'dan evaluasi Borda tersedia untuk hasil yang disimpan dengan versi baru.')
+    annual = show_saved_diagnostics(run_id, saved)
+    if annual is not None:
+        show_cluster_trend_section(annual, saved, section_key='viewer_' + run_id,
+                                   source_note='Sumber: data tahunan saat Admin menyimpan hasil.')
+        return
     wide = db.data_frames()[1]
     if not wide.empty and set(saved.country_id).issubset(wide.country_id):
         show_selected_trend(wide, None, (run_id, saved))
@@ -557,14 +571,13 @@ def show_viewer_charts(run_id, saved):
 
 def cluster_page():
     if not user():
-        st.warning("Silakan Login terlebih dahulu.")
-        return
-    if not user():
         st.warning('Silakan Login terlebih dahulu.')
         return
     title('Hasil Cluster Negara Asia',
           'K-Means Clustering menggunakan data Tree Cover Loss (7 drivers), Gross Carbon Emissions, dan Export Industrial Roundwood.',
           kicker='ANALISIS CLUSTER')
+    st.caption('Untuk profil yang cocok dengan Tabel 4 jurnal, nomor klaster di tampilan dan CSV '
+               'mengikuti jurnal. Nomor asli di MySQL tetap dipertahankan.')
     if not is_admin():
         show_saved_cluster_results(latest_only=True)
         return
@@ -606,12 +619,12 @@ def cluster_page():
             assumptions += int(x.loc[mask, cols].isna().sum().sum())
             x.loc[mask, cols] = x.loc[mask, cols].fillna(0)
     fmode = YEARLY_MODE
-    scale = st.selectbox('Preprocessing', ('Z-score', 'log1p + Z-score'), key='tp_preprocessing')
+    scale = st.selectbox('Preprocessing', ('Z-score', 'log1p + Z-score'), index=1, key='tp_preprocessing')
     eligible_n = int(x[WIDE_NAMES].notna().all(axis=1).sum())
     largest_k = max(4, min(9, eligible_n - 1))
     limit_k = st.number_input(
         'Batas atas kandidat K',
-        min_value=4, max_value=largest_k, value=min(5, largest_k), step=1, key='tp_limit_k')
+        min_value=4, max_value=largest_k, value=min(7, largest_k), step=1, key='tp_limit_k')
     if st.button('Evaluasi Elbow, Silhouette, DBI + Borda Count dan jalankan K-Means', type='primary'):
         try:
             result = analyze(x, feature_mode=fmode, scaling_method=scale, max_k=int(limit_k))
@@ -625,7 +638,7 @@ def cluster_page():
             and candidate['scale'] == scale and candidate['max_k'] == int(limit_k)
             and candidate['source_hash'] == current_hash)
     if has_current:
-        result = candidate['result']
+        result = display_result(candidate['result'])
         st.success(f'Negara eligible: {len(result.countries)} dari {len(wide)} · '
                    f'**K final Borda: {result.borda_k}** · Fitur aktif: {result.number_features}')
         if result.excluded:
@@ -664,7 +677,8 @@ def cluster_page():
                            'karakteristik_negara_cluster.csv', 'text/csv')
         with st.expander('Jarak ke setiap centroid'):
             st.dataframe(result.distances, use_container_width=True, hide_index=True)
-        st.subheader('Profil cluster (nilai asli, untuk interpretasi)')
+        show_journal_profile(result.country_metrics, 'calculated')
+        st.subheader('Tabel profil klaster dalam satuan asli')
         st.caption('Ini ringkasan nilai dalam satuan asal; K-Means menggunakan nilai yang sudah distandardisasi.')
         st.dataframe(result.profile, use_container_width=True, hide_index=True)
 
@@ -681,12 +695,11 @@ def cluster_page():
             if st.button('Simpan Keanggotaan Cluster ke MySQL',
                          type='primary', key='save_kmeans_run'):
                 try:
-                    saved_id = db.save_cluster_result(result, mode, current_hash)
+                    saved_id = db.save_cluster_result(candidate['result'], mode, current_hash)
                     try:
                         save_chart_inputs(saved_id, result, candidate['wide'])
-                    except Exception:
-                        logging.exception('Chart archive save failed')
-                        st.warning('Keanggotaan tersimpan, tetapi arsip grafik gagal disimpan.')
+                    except (ValueError, OSError, TypeError) as exc:
+                        st.warning(f'Keanggotaan tersimpan, tetapi arsip grafik gagal disimpan: {exc}')
                     st.success(f'Tersimpan: {len(result.countries)} negara, model run {saved_id}.')
                 except Exception as exc:
                     st.error('Gagal menyimpan hasil clustering: ' + str(exc))
@@ -712,7 +725,7 @@ def show_selected_trend(wide, current_run, saved_run):
                           horizontal=True, key='trend_source')
         use_current = choice == 'Perhitungan terbaru'
     if use_current:
-        data, members = current_run['wide'], current_run['result'].countries
+        data, members = current_run['wide'], display_result(current_run['result']).countries
         key, note = 'current', 'Sumber: input tahunan dari perhitungan ini.'
     else:
         run_id, members = saved_run
@@ -736,7 +749,7 @@ def show_saved_cluster_results(*, latest_only=False):
         run_ids = runs.model_run_id.tolist()
         selected_run = st.selectbox('Pilih model run tersimpan', run_ids,
                                     format_func=lambda v: f"{v[:10]} · {int(runs.loc[runs.model_run_id.eq(v), 'cluster_count'].iloc[0])} cluster")
-    saved = db.read_cluster_result(selected_run)
+    saved = display_rows(db.read_cluster_result(selected_run))
     if saved.empty:
         st.warning('Model run tidak mempunyai baris hasil.')
         return
@@ -752,6 +765,9 @@ def show_saved_cluster_results(*, latest_only=False):
         summary.columns = ['Cluster', 'Jumlah negara', 'Anggota']
         st.dataframe(summary, use_container_width=True, hide_index=True)
         st.subheader('Karakteristik tiap negara')
+    else:
+        with st.expander('Grafik hasil tersimpan', expanded=not bool(st.session_state.get('candidate'))):
+            show_saved_diagnostics(selected_run, saved)
     from db import PROFILE_ALL_FIELDS
     st.caption('Profil tersimpan per negara: 7 driver dalam ha, carbon dalam Mg CO₂e, '
                'dan nilai export dalam 1000 USD. Run lama mungkin masih kosong pada kolom baru.')
@@ -836,13 +852,9 @@ with st.spinner('Menghubungkan ke database…'):
         db.check_database()
     except Exception as exc:
         title('Hubungkan Database')
-        if CLOUD_MODE:
-            logging.exception('Warehouse connection failed')
-            st.error('Database online belum siap. Hubungi admin Tree Peak.')
-        else:
-            st.error('Periksa status MySQL di XAMPP dan pengaturan koneksi di .env.')
-            with st.expander('Detail koneksi', expanded=True):
-                st.code(str(exc))
+        st.error('Periksa status MySQL di XAMPP dan pengaturan koneksi di .env.')
+        with st.expander('Detail koneksi', expanded=True):
+            st.code(str(exc))
         st.stop()
 
 try:
@@ -863,8 +875,4 @@ try:
     else:
         st.warning("Halaman ini tidak tersedia untuk akun Anda.")
 except Exception as exc:
-    if CLOUD_MODE:
-        logging.exception('Page error')
-        st.error('Gagal menampilkan halaman. Hubungi admin Tree Peak.')
-    else:
-        st.error(f'Gagal menampilkan halaman: {exc}')
+    st.error(f'Gagal menampilkan halaman: {exc}')

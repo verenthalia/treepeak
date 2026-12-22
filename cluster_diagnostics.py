@@ -11,7 +11,7 @@ from sklearn.decomposition import PCA
 from sklearn.metrics import silhouette_samples
 
 # Match the existing Streamlit dashboard cluster palette.
-from ui import CLUSTER_COLORS as PALETTE
+from journal_charts import COLORS as PALETTE
 
 
 @dataclass
@@ -99,7 +99,7 @@ def plot_silhouette_knife(diagnostic: ClusterDiagnostics) -> go.Figure:
         vals = part.silhouette_value.to_numpy(dtype=float)
         fig.add_trace(go.Bar(
             x=vals, y=y, orientation='h', width=0.90,
-            name=f'Cluster {cluster} (n={sizes[cluster]})',
+            name=f'Klaster {cluster} (n={sizes[cluster]})',
             marker=dict(color=PALETTE[idx % len(PALETTE)], line=dict(width=0)),
             customdata=np.column_stack([
                 part.country_name.astype(str).to_numpy(),
@@ -112,19 +112,19 @@ def plot_silhouette_knife(diagnostic: ClusterDiagnostics) -> go.Figure:
         tick_names.extend(part.country_name.astype(str).tolist())
         current_y += len(part) + 2  # visible separation between clusters
     fig.add_vline(x=diagnostic.mean_silhouette, line_dash='dash',
-                  line_color='#263C31', line_width=2,
-                  annotation_text=f'Rata-rata = {diagnostic.mean_silhouette:.3f}',
+                  line_color='black', line_width=2,
+                  annotation_text=f'Rerata = {diagnostic.mean_silhouette:.3f}',
                   annotation_position='top left',
                   annotation_font_color='#263C31')
     fig.add_vline(x=0, line_color='#98AA9B', line_width=1)
     x_min = min(-0.20, float(rows.silhouette_value.min()) - 0.06)
     fig.update_layout(
-        title='Silhouette Plot — K final',
-        xaxis=dict(title='Silhouette coefficient', range=[max(-1, x_min), 1.02],
+        title='Silhouette plot',
+        xaxis=dict(title='Koefisien silhouette per negara', range=[max(-1, x_min), 1.02],
                    zeroline=False, gridcolor='#E4EAE4'),
-        yaxis=dict(title='Negara', tickmode='array', tickvals=ticks,
+        yaxis=dict(title='Negara diurutkan dalam klaster', tickmode='array', tickvals=ticks,
                    ticktext=tick_names if len(rows) <= 40 else [''] * len(rows),
-                   autorange='reversed', showgrid=False),
+                   autorange=True, showgrid=False),
         template='plotly_white',
         font=dict(family='Arial, sans-serif', size=12),
         barmode='overlay',
@@ -147,7 +147,7 @@ def plot_pca_scatter(diagnostic: ClusterDiagnostics, show_labels: bool = True) -
             mode='markers+text' if show_labels else 'markers',
             text=part.country_name if show_labels else None,
             textposition='top center', textfont=dict(size=10),
-            name=f'Cluster {cluster} (n={len(part)})',
+            name=f'Klaster {cluster}',
             marker=dict(size=12, color=color, opacity=0.90,
                         line=dict(width=1.4, color='white')),
             customdata=np.column_stack([
@@ -169,9 +169,9 @@ def plot_pca_scatter(diagnostic: ClusterDiagnostics, show_labels: bool = True) -
         ))
     v1, v2 = diagnostic.explained_variance
     fig.update_layout(
-        title='Scatter Plot Negara — PCA 2D',
-        xaxis_title=f'PC1 ({v1 * 100:.1f}% variasi)',
-        yaxis_title=f'PC2 ({v2 * 100:.1f}% variasi)',
+        title='Proyeksi PCA dari fitur yang digunakan K-Means',
+        xaxis_title=f'PC1 ({v1 * 100:.1f}%)',
+        yaxis_title=f'PC2 ({v2 * 100:.1f}%)',
         template='plotly_white', font=dict(family='Arial, sans-serif', size=12), height=560,
         margin=dict(t=75, b=50, l=55, r=25),
         legend=dict(orientation='h', x=0, y=-0.16, yanchor='top'),
