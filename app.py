@@ -344,8 +344,7 @@ def show_cluster_trend_section(wide_matrix, assignments, *, section_key: str,
 def journal_image(kind, data):
     import journal_charts as charts
     from cluster_trends import plot_cluster_trends
-    builders = {'Tren_Tahunan': plot_cluster_trends, 'PCA': charts.scatter, 'Silhouette': charts.silhouette,
-                'Heatmap': charts.heatmap, 'Boxplot': charts.boxplot}
+    builders = {'Tren_Tahunan': plot_cluster_trends, 'PCA': charts.scatter, 'Silhouette': charts.silhouette}
     return charts.png(builders[kind], data)
 
 
@@ -357,22 +356,10 @@ def show_journal_image(kind, data, section_key):
                        'image/png', key=f'journal_{kind}_{section_key}', on_click='ignore')
 
 
-def show_journal_profile(metrics, section_key):
-    from journal_charts import profile_data
-    st.subheader('Profil klaster')
-    try:
-        data = profile_data(metrics)
-    except (KeyError, ValueError, TypeError):
-        st.warning('Profil memerlukan total sembilan indikator untuk setiap negara.')
-        return
-    heat, boxes = st.tabs(['Heatmap', 'Box plot'])
-    with heat:
-        show_journal_image('Heatmap', data, section_key)
-        st.caption('Rerata tahunan per negara ditransformasi dengan log1p dan skor Z '
-                   'per indikator, lalu dirata-ratakan dalam setiap klaster.')
-    with boxes:
-        show_journal_image('Boxplot', data, section_key)
-        st.caption('Setiap negara diwakili oleh satu rerata tahunan dalam satuan asli.')
+@st.cache_data(show_spinner=False, max_entries=8, ttl=600)
+def recover_saved_charts(wide, saved):
+    from journal_charts import recover_matrix
+    return recover_matrix(wide, saved)
 
 
 def show_saved_diagnostics(run_id, saved):
@@ -381,21 +368,30 @@ def show_saved_diagnostics(run_id, saved):
     path = chart_archive(run_id)
     annual = None
     scaled = None
+    from_archive = False
     if path and path.is_file():
         try:
             payload = json.loads(path.read_text())
             scaled = pd.DataFrame(**payload['scaled'])
             annual = pd.DataFrame(**payload['annual'])
-        except (OSError, KeyError, ValueError, TypeError):
-            scaled = None
+            if (set(scaled.country_id) != set(saved.country_id)
+                    or set(annual.country_id) != set(saved.country_id)
+                    or not set(WIDE_NAMES).issubset(annual)
+                    or scaled.country_id.duplicated().any()
+                    or annual.country_id.duplicated().any()):
+                raise ValueError('Arsip tidak cocok dengan anggota model.')
+            from_archive = True
+        except (OSError, KeyError, ValueError, TypeError, AttributeError):
+            scaled = annual = None
     if scaled is None:
-        from journal_charts import recover_matrix
         try:
-            recovered = recover_matrix(db.data_frames()[1], saved)
+            recovered = recover_saved_charts(db.data_frames()[1], saved)
         except (ValueError, KeyError, TypeError):
             recovered = None
         if recovered is not None:
-            scaled, method = recovered
+            scaled, method, annual, filled = recovered
+            if filled:
+                method += ', Drivers yang tidak tercatat dianggap nol'
             st.caption(f'Rekonstruksi dari data tahunan saat ini ({method}). '
                        'Total indikator dan kelompok negara cocok dengan hasil tersimpan.')
         else:
@@ -403,8 +399,7 @@ def show_saved_diagnostics(run_id, saved):
                     'Admin dapat menghitung dan menyimpan ulang hasil untuk menampilkan PCA dan silhouette.')
     if scaled is not None:
         show_cluster_diagnostics_section(scaled, saved, section_key=section)
-    show_journal_profile(saved, section)
-    return annual
+    return annual, ('Sumber: data tahunan saat Admin menyimpan hasil.' if from_archive else 'Sumber: data tahunan hasil rekonstruksi.')
 
 
 def show_cluster_diagnostics_section(scaled_features, assignments, *, section_key: str,
@@ -425,7 +420,11 @@ def show_cluster_diagnostics_section(scaled_features, assignments, *, section_ke
                        ', '.join('Cluster ' + str(v) for v in diag.singleton_clusters) +
                        '. Nilai silhouette negara singleton ditetapkan 0 oleh scikit-learn; '
                        'hati-hati menginterpretasikan cluster kecil.')
-        pca, sil = st.tabs(['Scatter plot PCA', 'Silhouette plot'])
+        if is_admin():
+            pca, sil = st.tabs(['Scatter plot PCA', 'Silhouette plot'])
+        else:
+            # Both graphs are immediately visible to viewers, with no tab selection.
+            pca, sil = st.columns([1.1, 1], gap='medium')
         with pca:
             with st.container(width=850):
                 show_journal_image('PCA', diag, section_key)
@@ -558,12 +557,12 @@ def save_chart_inputs(run_id, result, wide):
 
 
 def show_viewer_charts(run_id, saved):
+    annual, source = show_saved_diagnostics(run_id, saved)
     st.subheader('Peta dan komposisi cluster')
     plot_membership(saved)
-    annual = show_saved_diagnostics(run_id, saved)
     if annual is not None:
         show_cluster_trend_section(annual, saved, section_key='viewer_' + run_id,
-                                   source_note='Sumber: data tahunan saat Admin menyimpan hasil.')
+                                   source_note=source)
         return
     wide = db.data_frames()[1]
     if not wide.empty and set(saved.country_id).issubset(wide.country_id):
@@ -680,7 +679,6 @@ def cluster_page():
                            'karakteristik_negara_cluster.csv', 'text/csv')
         with st.expander('Jarak ke setiap centroid'):
             st.dataframe(result.distances, use_container_width=True, hide_index=True)
-        show_journal_profile(result.country_metrics, 'calculated')
         st.subheader('Tabel profil klaster dalam satuan asli')
         st.caption('Ini ringkasan nilai dalam satuan asal; K-Means menggunakan nilai yang sudah distandardisasi.')
         st.dataframe(result.profile, use_container_width=True, hide_index=True)

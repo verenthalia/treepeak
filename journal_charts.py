@@ -1,4 +1,4 @@
-"""Grafik Gambar 5, 6, 8 dan 9. Data dihitung dari hasil model, bukan gambar PDF."""
+"""Grafik PCA dan silhouette. Data dihitung dari hasil model, bukan gambar PDF."""
 from dataclasses import replace
 from io import BytesIO
 from threading import RLock
@@ -7,9 +7,8 @@ import numpy as np
 import pandas as pd
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_agg import FigureCanvasAgg
-from sklearn.preprocessing import StandardScaler
 
-from config import YEARS, WIDE_NAMES
+from config import YEARS, WIDE_NAMES, DRIVER_NAMES
 
 COLORS = ['#007A74', '#CA6542', '#5552A5', '#AE6A00', '#2379AF',
           '#A43268', '#649236', '#6F5042', '#48505D']
@@ -71,19 +70,6 @@ def display_result(result):
                    distances=distances[result.distances.columns])
 
 
-def profile_data(metrics):
-    """One annual mean per country per indicator, then log1p + population Z."""
-    if metrics.country_id.duplicated().any():
-        raise ValueError('Ada negara ganda dalam profil.')
-    raw = metrics.set_index('country_id')[TOTALS].apply(pd.to_numeric, errors='coerce') / len(YEARS)
-    if not np.isfinite(raw.to_numpy(dtype=float)).all() or (raw < 0).any().any():
-        raise ValueError('Profil memerlukan sembilan total lengkap dan nonnegatif per negara.')
-    raw.columns = [label for _,label,_ in INDICATORS]
-    groups = metrics.set_index('country_id').cluster_label
-    z = pd.DataFrame(StandardScaler().fit_transform(np.log1p(raw)),index=raw.index,columns=raw.columns)
-    return raw, groups, z.groupby(groups,sort=True).mean()
-
-
 def recover_matrix(wide, saved):
     """Reconstruct only a unique compatible preprocessing when the local archive is absent."""
     from modeling import prepare_scaled_features
@@ -94,6 +80,14 @@ def recover_matrix(wide, saved):
     if not set(saved.country_id).issubset(wide.country_id) or wide.country_id.duplicated().any():
         return None
     frame = wide[wide.country_id.isin(saved.country_id)].copy()
+    # Mirror the Admin's assume_zero option for tree-cover drivers only.
+    # A country with no observations at all is never imputed.
+    drivers = [f'{code}_{year}' for code in DRIVER_NAMES for year in YEARS]
+    if frame[drivers].isna().all(axis=1).any():
+        return None
+    filled = bool(frame[drivers].isna().any().any())
+    if filled:
+        frame[drivers] = frame[drivers].fillna(0.0)
     if frame[WIDE_NAMES].isna().any().any() or len(frame)<5:
         return None
     by_id = saved.set_index('country_id').loc[frame.country_id]
@@ -110,7 +104,7 @@ def recover_matrix(wide, saved):
         predicted = KMeans(n_clusters=k,n_init=30,random_state=42).fit_predict(
             scaled.drop(columns='country_id').to_numpy(dtype=float))
         if adjusted_rand_score(by_id.cluster_label,predicted) == 1:
-            matches.append((scaled,scale))
+            matches.append((scaled, scale, frame, filled))
     return matches[0] if len(matches)==1 else None
 
 
@@ -148,39 +142,6 @@ def silhouette(diag):
         ax.legend(handles,labels,loc='upper center',bbox_to_anchor=(.5,-.12),ncol=2,fontsize=9)
     else:
         ax.legend(handles,labels,loc='upper right')
-    return fig
-
-
-def heatmap(data):
-    _,_,z=data
-    fig=Figure(figsize=(12.5,4.8+max(0,len(z)-3)*.7),layout='constrained')
-    ax=fig.subplots()
-    vmax=max(.01,float(np.abs(z.values).max()))
-    im=ax.imshow(z.values,cmap='RdBu_r',vmin=-vmax,vmax=vmax,aspect='auto')
-    ax.set_xticks(range(len(z.columns)),z.columns,rotation=28,ha='right',rotation_mode='anchor')
-    ax.set_yticks(range(len(z)),[f'Klaster {n}' for n in z.index])
-    ax.set_title('Profil indikator • rerata skor Z dalam klaster',pad=9)
-    for (i,j),value in np.ndenumerate(z.values):
-        ax.text(j,i,f'{value:.2f}',ha='center',va='center',fontsize=11,
-                color='white' if abs(value)>.55*vmax else '#141414')
-    fig.colorbar(im,ax=ax,pad=.025,label='Skor relatif')
-    return fig
-
-
-def boxplot(data):
-    raw,groups,z=data
-    fig=Figure(figsize=(12,8.6),layout='constrained')
-    axs=fig.subplots(3,3)
-    fig.suptitle(f'Sebaran rerata tahunan {YEARS[0]}-{YEARS[-1]} • satu observasi per negara',fontsize=14)
-    for ax,(_,label,unit) in zip(axs.flat,INDICATORS):
-        series=[raw.loc[groups.eq(cl),label].to_numpy() for cl in z.index]
-        boxes=ax.boxplot(series,patch_artist=True,widths=.31,
-                         medianprops={'color':'#ff7f0e'},flierprops={'markersize':5})
-        for i,b in enumerate(boxes['boxes']):
-            b.set_facecolor(COLORS[i%len(COLORS)])
-        ax.set_xticks(range(1,len(z)+1),[str(cl) for cl in z.index])
-        ax.set(title=label,xlabel='Klaster',ylabel=unit)
-        ax.ticklabel_format(axis='y',style='sci',scilimits=(0,0))
     return fig
 
 
