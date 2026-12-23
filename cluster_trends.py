@@ -13,6 +13,8 @@ from journal_charts import COLORS as PALETTE, INDICATORS
 
 TITLE = 'Tren tahunan • median antarnegara dalam klaster'
 TICKS = [YEARS[0], YEARS[(len(YEARS)-1)//2], YEARS[-1]]
+N_COLS = 2
+N_ROWS = (len(INDICATORS) + N_COLS - 1) // N_COLS
 
 
 def build_cluster_trends(wide: pd.DataFrame, assignments: pd.DataFrame,
@@ -78,8 +80,8 @@ def _title(trends):
 
 def plot_cluster_trends(trends: pd.DataFrame):
     """Gambar 7: one annual observation per cluster, in the original units."""
-    fig = Figure(figsize=(13.6, 9.5), layout='constrained')
-    axes = fig.subplots(3, 3)
+    fig = Figure(figsize=(11.4, 14.6), layout='constrained')
+    axes = fig.subplots(N_ROWS, N_COLS)
     handles = []
     for i, title, unit, part, color, label in _series(trends):
         ax = axes.flat[i]
@@ -94,17 +96,24 @@ def plot_cluster_trends(trends: pd.DataFrame):
         ax.ticklabel_format(axis='y', style='sci', scilimits=(-4,4), useOffset=False)
         ax.yaxis.get_offset_text().set_fontsize(9)
     fig.suptitle(_title(trends), fontsize=15)
-    fig.legend(handles=handles, loc='outside lower center', ncols=min(4,len(handles)),
-               fontsize=10.5, frameon=True, columnspacing=2)
+    # The tenth cell holds the shared legend; all nine indicator panels
+    # retain equal width and the same units and cluster colors.
+    for ax in axes.flat[len(INDICATORS):]:
+        ax.set_axis_off()
+    axes.flat[-1].legend(handles=handles, loc='center', ncols=1 if len(handles)<=4 else 2,
+                         fontsize=11, frameon=True, columnspacing=1.2)
     return fig
 
 
 def interactive_trends(trends):
     """Optional hover detail using the same nine series and original units."""
-    fig = make_subplots(rows=3, cols=3, subplot_titles=[x[1] for x in INDICATORS],
-                        vertical_spacing=.12, horizontal_spacing=.095)
+    specs = [[{} if r * N_COLS + c < len(INDICATORS) else None
+              for c in range(N_COLS)] for r in range(N_ROWS)]
+    fig = make_subplots(rows=N_ROWS, cols=N_COLS, specs=specs,
+                        subplot_titles=[x[1] for x in INDICATORS],
+                        vertical_spacing=.06, horizontal_spacing=.14)
     for i, title, unit, part, color, label in _series(trends):
-        row, col = i//3+1, i%3+1
+        row, col = i//N_COLS+1, i%N_COLS+1
         fig.add_trace(go.Scatter(
             x=part.year, y=part.value, mode='lines', name=label,
             legendgroup=label, showlegend=i==0, line=dict(color=color,width=2),
@@ -116,7 +125,7 @@ def interactive_trends(trends):
         fig.update_yaxes(title_text=unit,title_font_size=11,showgrid=False,
                          zeroline=False,row=row,col=col)
     fig.update_layout(title=dict(text=_title(trends),x=.5,xanchor='center'),
-                      template='plotly_white',height=920,margin=dict(t=90,b=100,l=65,r=32),
+                      template='plotly_white',height=1460,margin=dict(t=90,b=100,l=70,r=32),
                       legend=dict(orientation='h',x=.5,xanchor='center',y=-.07,yanchor='top'))
     fig.update_annotations(font=dict(size=13))
     return fig

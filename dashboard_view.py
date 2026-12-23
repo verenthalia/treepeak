@@ -4,16 +4,14 @@ visulasisai data, 4 kpi, map, tren, komposisi drivers, peringkat
 from __future__ import annotations
 
 from html import escape
-from pathlib import Path
-import json
-from functools import lru_cache
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.colors import sample_colorscale
 import streamlit as st
 
-from config import BASE_DIR, DRIVER_MAP, DRIVER_NAMES, YEARS
+from config import DRIVER_MAP, DRIVER_NAMES, YEARS
+from asia_maps import asia_geometry, polygon_coordinates, apply_coordinate_axes, BORDER
 from ui import info_note, DARK, CLUSTER_COLORS, install_dashboard_css
 
 ALL_REGIONS = 'Seluruh negara Asia'
@@ -136,38 +134,6 @@ def _no_data(fig: go.Figure, message: str) -> go.Figure:
     return fig
 
 
-@lru_cache(maxsize=1)
-def _asia_geometry() -> list[dict]:
-    """Bundled Natural Earth 1:110m boundaries; no external tile server needed.
-
-    Natural Earth geography is public domain. Singapore is below 110m scale and
-    is plotted separately as a point if it has data.
-    """
-    source = BASE_DIR / 'assets' / 'asia_naturalearth_110m.geojson'
-    with source.open('r',encoding='utf-8') as handle:
-        collection = json.load(handle)
-    return collection['features']
-
-
-def _polygon_coordinates(geometry: dict):
-    kind=geometry['type']
-    if kind=='Polygon':
-        polygons=[geometry['coordinates']]
-    elif kind=='MultiPolygon':
-        polygons=geometry['coordinates']
-    else:
-        return [], []
-    x,y=[],[]
-    for polygon in polygons:
-        # Render exterior boundaries. Interior islands/holes in this low-res
-        # cartographic overview are not quantitative analysis objects.
-        outer=polygon[0]
-        for lon,lat,*_ in outer:
-            x.append(float(lon));y.append(float(lat))
-        x.append(None);y.append(None)
-    return x,y
-
-
 def _fill_for_value(value: float, max_value: float) -> str:
     """Logarithmic *display color only*, never affects underlying totals/model."""
     if pd.isna(value):return '#E5E4E0'
@@ -177,27 +143,27 @@ def _fill_for_value(value: float, max_value: float) -> str:
                               [.55,'#7D9585'],[1,'#30463A']], min(1.,max(0.,frac)))[0]
 
 
-def map_figure(prepared: dict, height: int = 205) -> go.Figure:
+def map_figure(prepared: dict, height: int = 310) -> go.Figure:
     metric_name = prepared['indicator_name']
     fig = _figure_base('Peta negara Asia · '+metric_name, height)
     ranking = prepared['ranking'].dropna(subset=['iso3_code']).copy()
     by_iso = {str(row.iso3_code): row for row in ranking.itertuples(index=False)}
     valid_values = ranking.value.dropna()
     max_value = float(valid_values.max()) if len(valid_values) else float('nan')
-    geometry = _asia_geometry()
+    geometry = asia_geometry()
     for item in geometry:
         props = item['properties']
         iso = props['iso3']
         values = by_iso.get(iso)
         value = float(values.value) if values is not None else float('nan')
         name = str(values.country_name) if values is not None else props['name']
-        x,y = _polygon_coordinates(item['geometry'])
+        x,y = polygon_coordinates(item['geometry'])
         if not x:continue
         fmt = f'{value:,.2f} {prepared["unit"]}' if np.isfinite(value) else 'Data tidak tersedia'
         fig.add_trace(go.Scatter(
             x=x,y=y,mode='lines',fill='toself',
             fillcolor=_fill_for_value(value,max_value),
-            line=dict(color='#FFFFFF',width=.75),
+            line=dict(color=BORDER,width=.55),
             hoveron='fills',hovertext=f'<b>{escape(name)}</b><br>{escape(fmt)}',
             hoverinfo='text',showlegend=False,
         ))
@@ -211,12 +177,8 @@ def map_figure(prepared: dict, height: int = 205) -> go.Figure:
             hovertext=f'<b>Singapore</b><br>{float(v.value):,.2f} {escape(prepared["unit"])}',
             hoverinfo='text',showlegend=False,
         ))
-    fig.update_xaxes(visible=False,range=[23,156],fixedrange=True,
-                     showgrid=False,zeroline=False)
-    fig.update_yaxes(visible=False,range=[-18,59],fixedrange=True,
-                     showgrid=False,zeroline=False)
-    fig.update_layout(margin=dict(l=3,r=3,t=35,b=3),
-                      showlegend=False,hovermode='closest')
+    apply_coordinate_axes(fig, compact=True, height=height, titles=True)
+    fig.update_layout(showlegend=False)
     return fig
 
 
@@ -378,7 +340,7 @@ def render_dashboard(cy: pd.DataFrame, money_formatter) -> None:
         st.plotly_chart(map_figure(data),use_container_width=True,
                         config={'displayModeBar':False},key='tp_geo')
     with top_trend:
-        st.plotly_chart(trend_figure(data),use_container_width=True,
+        st.plotly_chart(trend_figure(data, height=310),use_container_width=True,
                         config={'displayModeBar':False},key='tp_trend')
     bottom_drivers, bottom_ranking = rows.columns([1,1.17],gap='small')
     with bottom_drivers:

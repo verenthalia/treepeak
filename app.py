@@ -447,65 +447,49 @@ def show_cluster_diagnostics_section(scaled_features, assignments, *, section_ke
     except Exception as exc:
         st.error('Silhouette Plot / Scatter PCA tidak dapat ditampilkan: ' + str(exc))
 
+@st.cache_data(show_spinner=False, max_entries=12, ttl=900)
+def membership_map_image(members):
+    from asia_maps import cluster_map_png
+    from journal_charts import png
+    return png(cluster_map_png, members)
+
+
 def plot_membership(members, *, individual=False):
     import plotly.express as px
+    from asia_maps import cluster_map_figure
     if individual:
-        import plotly.graph_objects as go
-        disp = members.sort_values('cluster_label').copy()
-        disp['Cluster'] = 'Cluster ' + disp.cluster_label.astype(str)
-        labels = disp.cluster_label.dropna().unique().tolist()
-        if not labels:
+        labels = sorted(members.cluster_label.dropna().unique())
+        if not len(labels):
             return
-        # Same sorted-label palette as the combined membership map.
-        grey = '#E1E3E0'
         width = min(3, len(labels))
         for index, label in enumerate(labels):
             if index % width == 0:
                 columns = st.columns(width, gap='small')
-            color = CLUSTER_COLORS[index % len(CLUSTER_COLORS)]
             with columns[index % width]:
-                active = disp.cluster_label.eq(label)
                 st.markdown(f'#### Cluster {label}')
-                st.caption(f'{int(active.sum())} negara anggota')
-                fig = go.Figure(go.Choropleth(
-                    locations=disp.iso3_code,
-                    locationmode='ISO-3',
-                    z=active.astype(int), zmin=0, zmax=1,
-                    colorscale=[[0, grey], [.4999, grey], [.5, color], [1, color]],
-                    showscale=False,
-                    marker_line_color='#FFFFFF', marker_line_width=.65,
-                    customdata=disp[['country_name', 'Cluster']].to_numpy(),
-                    hovertemplate='%{customdata[0]}<br>%{customdata[1]}<extra></extra>',
-                ))
-                fig.update_geos(scope='asia', showcountries=True,
-                                countrycolor='#FFFFFF',
-                                showland=True, landcolor=grey,
-                                showcoastlines=False, bgcolor='rgba(0,0,0,0)',
-                                fitbounds=False)
-                fig.update_layout(height=275, margin=dict(l=0, r=0, t=0, b=0),
-                                  paper_bgcolor='rgba(0,0,0,0)',
-                                  showlegend=False)
+                st.caption(f'{int(members.cluster_label.eq(label).sum())} negara anggota')
+                fig = cluster_map_figure(members, active_cluster=label, compact=True)
                 st.plotly_chart(fig, use_container_width=True,
                                 config={'displayModeBar': False},
                                 key=f'about_cluster_map_{index}')
-        st.caption('Warna menunjukkan negara anggota cluster pada masing-masing peta; abu-abu menunjukkan wilayah lainnya.')
+        st.caption('Bujur dan lintang dalam derajat; warna menunjukkan anggota cluster, abu-abu wilayah lainnya.')
         return
-    a, b = st.columns([1.5, 1])
+
+    a, b = st.columns([2.15, 1], gap='medium')
     with a:
-        disp = members.sort_values('cluster_label').copy()
-        disp['Cluster'] = 'Cluster ' + disp.cluster_label.astype(str)
-        fig = px.choropleth(disp, locations='iso3_code', color='Cluster',
-                            hover_name='country_name', scope='asia',
-                            color_discrete_sequence=CLUSTER_COLORS)
-        fig.update_geos(showcountries=True, countrycolor='#FFFFFF', showland=True,
-                        landcolor='#E8E9E2')
-        fig.update_layout(height=370, margin=dict(l=0, r=0, t=0, b=0))
-        st.plotly_chart(fig, use_container_width=True)
+        fig = cluster_map_figure(members)
+        st.plotly_chart(fig, use_container_width=True,
+                        config={'scrollZoom': False})
+        st.caption('Sumbu X: bujur • sumbu Y: lintang. Abu-abu: tidak termasuk hasil cluster. '
+                   'Batas negara: Natural Earth 1:110m.')
+        st.download_button('Unduh peta cluster (PNG)', membership_map_image(members),
+                           'TreePeak_Peta_Cluster.png', 'image/png', on_click='ignore')
     with b:
         count = members.groupby('cluster_label', as_index=False).size()
         count['Cluster'] = 'Cluster ' + count.cluster_label.astype(str)
         fig = px.pie(count, names='Cluster', values='size', hole=.55,
-                     color_discrete_sequence=CLUSTER_COLORS)
+                     color='Cluster', color_discrete_sequence=CLUSTER_COLORS,
+                     category_orders={'Cluster': count['Cluster'].tolist()})
         fig.update_layout(height=330)
         st.plotly_chart(fig, use_container_width=True)
 
