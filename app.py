@@ -323,9 +323,12 @@ def show_cluster_trend_section(wide_matrix, assignments, *, section_key: str,
                        ', '.join(f'Cluster {c}' for c in one_member) +
                        '. Kurva tersebut mewakili negara itu sendiri, ' +
                        'bukan rerata beberapa negara.')
-        show_journal_image('Tren_Tahunan', trend_data, section_key)
+        blob = trend_png_two_columns(trend_data, '2col-v1')
+        st.image(blob, width='stretch')
+        st.download_button('Unduh tren tahunan (PNG)', blob, 'TreePeak_Tren_Tahunan_2_Kolom.png',
+                           'image/png', key=f'trend_png_2col_{section_key}', on_click='ignore')
         if st.checkbox('Telusuri nilai median per tahun', key=f'trend_hover_{section_key}'):
-            from cluster_trends import interactive_trends
+            from treepeak_trends_2col import interactive_trends
             st.plotly_chart(interactive_trends(trend_data), width='stretch',
                             key=f'cluster_trend_{section_key}')
         st.markdown('**Ringkasan tren tiap klaster**')
@@ -340,18 +343,25 @@ def show_cluster_trend_section(wide_matrix, assignments, *, section_key: str,
         st.error('Grafik tren cluster tidak dapat ditampilkan: ' + str(exc))
 
 
+@st.cache_data(show_spinner=False, max_entries=8, ttl=900)
+def trend_png_two_columns(data, layout_version):
+    # Separate cache from the original 3x3 image, even when the data is unchanged.
+    from journal_charts import png
+    from treepeak_trends_2col import plot_cluster_trends
+    return png(plot_cluster_trends, data)
+
+
 @st.cache_data(show_spinner=False, max_entries=16, ttl=900)
 def journal_image(kind, data):
     import journal_charts as charts
-    from cluster_trends import plot_cluster_trends
-    builders = {'Tren_Tahunan': plot_cluster_trends, 'PCA': charts.scatter, 'Silhouette': charts.silhouette}
+    builders = {'PCA': charts.scatter, 'Silhouette': charts.silhouette}
     return charts.png(builders[kind], data)
 
 
 def show_journal_image(kind, data, section_key):
     blob = journal_image(kind, data)
     st.image(blob, width='stretch')
-    label = 'tren tahunan' if kind == 'Tren_Tahunan' else kind
+    label = kind
     st.download_button(f'Unduh {label} (PNG)', blob, f'TreePeak_{kind}.png',
                        'image/png', key=f'journal_{kind}_{section_key}', on_click='ignore')
 
@@ -860,7 +870,7 @@ try:
         import numpy as np
         import plotly.express as px
         from cluster_diagnostics import build_cluster_diagnostics, plot_silhouette_knife, plot_pca_scatter
-        from cluster_trends import build_cluster_trends
+        from treepeak_trends_2col import build_cluster_trends
         if is_admin():
             from modeling import analyze, YEARLY_MODE
         cluster_page()
